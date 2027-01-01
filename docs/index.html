@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>FireBlood: fire, smoke and explosion studio</title>
+<meta name="description" content="Make real moving fire, smoke and explosions in your browser, then save them as see-through video, pictures or game sprites. Physics written in Blood.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#120a0b">
+<link rel="canonical" href="https://wantedvikas.github.io/fireblood/">
+<meta property="og:type" content="website"><meta property="og:url" content="https://wantedvikas.github.io/fireblood/">
+<meta property="og:title" content="FireBlood: fire, smoke and explosion studio"><meta property="og:description" content="Make moving fire, smoke and explosions in your browser, then save them as see-through video, pictures or game sprites. Open source, physics written in Blood.">
+<meta property="og:image" content="https://wantedvikas.github.io/fireblood/social.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="logo.svg"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><img src="logo.svg" alt="" width="26" height="26">FireBlood</h1>
+  <button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button>
+  <span class="gap"></span>
+  <label class="pick"><span>Shape</span><select id="frame"><option>16:9</option><option>1:1</option><option>9:16</option></select></label>
+  <button id="link">Copy link</button><button id="save" class="main">Save…</button>
+</header>
+<nav aria-label="Effects" id="effects"></nav>
+<main id="stage"><div id="sheet"><canvas id="view" tabindex="0" aria-label="The fire. Drag to look around, scroll to move closer. Arrow keys turn the view."></canvas></div>
+  <button id="home" class="float">Reset view</button><span id="speed" class="float"></span>
+  <div id="wait" role="status"><div><b id="waiting">Lighting the fire…</b><progress id="bar" hidden></progress><button id="stop" hidden>Cancel</button></div></div></main>
+<aside aria-label="Controls" id="controls"></aside>
+<footer aria-label="Timeline">
+  <div class="row"><button id="again" aria-label="Back to the start" title="Back to the start"><svg viewBox="0 0 16 16"><path d="M3 3v10M13 3 6 8l7 5Z"/></svg></button><button id="play" class="main" aria-label="Play" title="Play or pause (space)"></button>
+    <output id="clock">0.00 s</output><label class="check"><input type="checkbox" id="loop"> Loop</label><span class="gap"></span>
+    <label class="pick"><span>Length</span><select id="length"><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="4">4 s</option><option value="5">5 s</option><option value="6">6 s</option><option value="8">8 s</option><option value="10">10 s</option></select></label><button id="blast">Add blast</button></div>
+  <div id="track"><div id="ruler"></div><svg id="graph" preserveAspectRatio="none" aria-hidden="true"><path/></svg><div id="keys"></div><div id="lane"></div><div id="head"></div><input type="range" id="scrub" min="0" step="0.0333" aria-label="Moment"></div>
+</footer>
+<dialog id="saver"><form method="dialog"><h2>Save your fire</h2><div id="kinds"></div>
+  <div class="two"><label>Size<select id="big"></select></label><label>Smoothness<select id="rate"><option value="30">30 pictures a second</option><option value="60">60 pictures a second</option></select></label></div>
+  <label class="check" id="joinbox"><input type="checkbox" id="join" checked> Loop without a jump (the end melts into the start)</label>
+  <label class="check"><input type="checkbox" id="fine" checked> More smoke detail (slower to save)</label><p id="about"></p>
+  <div class="end"><button value="no">Close</button><button id="go" class="main" value="go">Save</button></div></form></dialog>
+<div id="note" role="status"></div>
+<input type="file" id="file" accept="image/*" hidden>
+<script type="module" src="studio.js"></script>
+</body>
+</html>

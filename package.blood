@@ -1,0 +1,6 @@
+Package {
+    name: "fire"
+    version: "0.1.0"
+    entry: "fire.main"
+    ffi: Ffi { symbols: ["fire_*"] }
+}

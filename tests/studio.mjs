@@ -1,0 +1,60 @@
+// node tests/studio.mjs use <folder>   and   node tests/studio.mjs save <folder>   (two halves, so both can run at once). Needs Chrome and ffmpeg.
+import { drive, wait } from './drive.mjs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, statSync, mkdirSync } from 'node:fs'
+const [, , part, out] = process.argv; mkdirSync(out, { recursive: true })
+let fails = 0; const ok = (name, v, more = '') => { console.log(v ? 'ok  ' : 'FAIL', name, more); if (!v) fails++ }
+const run = (cmd, ...a) => execFileSync(cmd, a, { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'] })
+await drive('/', async ({ send, js, shot, until, errors }) => {
+  const idle = () => until('fireblood.idle()', 30000), P = `const $=i=>document.getElementById(i),F=fireblood,by=t=>[...document.querySelectorAll('button')].find(b=>b.textContent===t);`
+  const go = async t => { await js(P + `$('scrub').value=${t};$('scrub').dispatchEvent(new Event('input'))`); await wait(60); await idle(); await wait(120) }
+  const look = () => js(P + `const c=document.createElement('canvas');c.width=96;c.height=54;const x=c.getContext('2d');x.drawImage($('view'),0,0,96,54);return[...x.getImageData(0,0,96,54).data]`)
+  const diff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length
+  await until('!!globalThis.fireblood')
+  if (part === 'use') {
+    await until('fireblood.engine.tick>40'); ok('it plays by itself', true, await js(`return document.getElementById('speed').textContent`))
+    await js(P + `$('play').click()`); await wait(200); const t1 = await js('return fireblood.engine.tick'); await wait(300); ok('pause stops it', t1 === await js('return fireblood.engine.tick'))
+    await go(1.6); const a = await look(); await go(.4); const b = await look(); await go(1.6); const c = await look(); ok('going back and forth gives the same moment', diff(a, c) < .3 && diff(a, b) > 1, diff(a, c).toFixed(3) + ' against ' + diff(a, b).toFixed(1))
+    const slide = (name, v) => js(P + `const i=[...document.querySelectorAll('.slide')].findLast(l=>l.firstChild.textContent==='${name}').querySelector('input');i.value=${v};i.dispatchEvent(new Event('input'));i.dispatchEvent(new Event('change'))`)
+    await slide('Brightness', 14); await wait(200); const d = await look(); ok('brightness changes the picture', diff(c, d) > .5); await js(P + `$('undo').click()`); await wait(100); await idle(); await wait(200); ok('undo brings it back', diff(c, await look()) < .3, diff(c, await look()).toFixed(3))
+    await js(P + `$('redo').click()`); await wait(100); await idle(); await wait(200); ok('redo does it again', diff(d, await look()) < .3); await js(P + `$('undo').click()`); await wait(100); await idle()
+    await slide('Wind', 20); await wait(100); await idle(); await wait(200); ok('wind moves the smoke', diff(c, await look()) > .5)
+    await js(P + `document.querySelector('[title=Blood]').click()`); await wait(200); await shot(out + '/blood.png'); ok('fire colour changes', await js(`return fireblood.scene.tint`) === '#ff0a1e')
+    const box = await js(`const r=document.getElementById('view').getBoundingClientRect();return[r.x+r.width/2,r.y+r.height/2]`), mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: 1, clickCount: 1 })
+    await mouse('mousePressed', ...box); await mouse('mouseMoved', box[0] + 200, box[1] + 90); await mouse('mouseReleased', box[0] + 200, box[1] + 90); ok('dragging looks around', await js(`return Math.abs(fireblood.scene.yaw)>20&&fireblood.scene.pitch>15`))
+    await js(P + `$('home').click()`); ok('reset view', await js(`return fireblood.scene.yaw===0`))
+    await js(P + `$('blast').click()`); await wait(300); ok('a second blast', await js(`return fireblood.scene.blasts.length===2&&document.querySelectorAll('.mark').length===2&&document.body.textContent.includes('Selected blast')`)); await until('fireblood.engine.tick>135', 20000); await js(P + `$('play').click()`); await idle(); await wait(150); await shot(out + '/two.png')
+    const m = await js(`const r=document.querySelectorAll('.mark')[1].getBoundingClientRect();return[r.x+13,r.y+13]`), was = await js('return fireblood.scene.blasts[1].t'); await mouse('mousePressed', ...m); await mouse('mouseMoved', m[0] - 150, m[1]); await mouse('mouseReleased', m[0] - 150, m[1]); await wait(100); ok('a blast can be dragged in time', await js('return fireblood.scene.blasts[1].t') < was - .2)
+    await idle(); await js(P + `by('Remove blast').click()`); await wait(100); ok('a blast can be removed', await js('return fireblood.scene.blasts.length===1'))
+    for (const n of ['mist', 'bonfire', 'thrower']) { await js(`document.querySelector('[data-name=${n}]').click()`); await wait(100); await idle(); await until('fireblood.engine.tick>50'); ok(n + ' burns', await js('return fireblood.engine.heat.at(-1)>20')) }
+    const g = await js(`const r=document.querySelectorAll('.grip')[1].getBoundingClientRect();return[r.x+7,r.y+10]`); await mouse('mousePressed', ...g); await mouse('mouseMoved', g[0] - 300, g[1]); await mouse('mouseReleased', g[0] - 300, g[1]); ok('the fuel bar can be shortened', await js('return fireblood.scene.clip[1]<2.2'))
+    await js(P + `by('Clear').click();$('frame').value='9:16';$('frame').dispatchEvent(new Event('change'))`); await wait(400); ok('tall shape', await js(`const v=document.getElementById('view');return v.width===720&&v.height===1280`)); await shot(out + '/tall.png')
+    await js(P + `by('Studio').click();document.querySelector('[data-name=explosion]').click()`); await wait(100); await idle(); if (await js('return fireblood.playing')) await js(P + `$('play').click()`); await go(.2)
+    const dot = n => js(P + `document.querySelector('[aria-label="Mark ${n} at this moment"]').click()`)
+    await dot('Brightness'); await go(1.2); await slide('Brightness', 0); await wait(100); ok('a slider changes over time', await js(`return fireblood.scene.keys.fire.length===2&&document.querySelectorAll('#keys button').length===2`)); await go(.7); const mid = await js(`return +document.querySelector('[aria-label=Brightness]').value`); ok('halfway it is halfway', Math.abs(mid - 2.5) < .2, mid)
+    await dot('Turn'); await go(1.2); await slide('Turn', 60); await shot(out + '/keys.png'); await js(P + `$('undo').click();$('undo').click();$('undo').click();$('undo').click()`); await wait(150); await idle(); ok('undo removes the marks', await js(`return Object.keys(fireblood.scene.keys).length===0`))
+    await js(`document.querySelector('[data-name=bonfire]').click()`); await wait(100); await idle(); await wait(100); ok('a steady fire is already burning at the start', await js('return fireblood.engine.heat[0]>500'), Math.round(await js('return fireblood.engine.heat[0]')))
+    await js(P + `by('Clear').click()`)
+    ok('a clear background is clear', await js(P + `$('play').click();await new Promise(r=>setTimeout(r,200));const c=document.createElement('canvas');c.width=c.height=8;const x=c.getContext('2d');x.drawImage($('view'),0,0,8,8,0,0,8,8);return x.getImageData(0,0,1,1).data[3]===0`))
+    const here = await js('return location.href.split("#")[0]'), visit = async h => { await send('Page.navigate', { url: 'about:blank' }); await send('Page.navigate', { url: here + '#' + h }); await until('!!globalThis.fireblood') }
+    await visit(encodeURIComponent(JSON.stringify({ effect: 'smoke', wind: 20, size: 999, smoke: 'url(x)', blasts: 7, clip: 'x', keys: { fire: 'x', lift: [[0, 9999], ['a', 1]], nope: [[0, 1]] } }))); ok('a link opens its settings, bad values are ignored', await js(`const s=fireblood.scene;return s.effect==='smoke'&&s.wind===20&&s.size===1.6&&s.smoke==='#4a4644'&&JSON.stringify(s.keys)==='{"lift":[[0,140]]}'`))
+    await visit('%7Bbroken'); ok('a broken link still opens', true)
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await wait(500); await shot(out + '/phone.png'); ok('fits a phone', await js('return document.documentElement.scrollWidth<=390'), await js('return document.documentElement.scrollWidth'))
+  } else {
+    const far = async (kind, { big, rate = 30, back = 'Clear', fine = false } = {}) => { const before = new Set(readdirSync(out)), t = Date.now()
+      await js(P + `by('${back}').click();$('save').click();document.querySelector('[value=${kind}]').click();if(${big ?? 0})$('big').value=${big ?? 0};$('rate').value=${rate};$('fine').checked=${fine};$('go').click()`)
+      let f; while (Date.now() - t < 90000 && !(f = readdirSync(out).find(n => !before.has(n) && /^fireblood.*\.(webm|mp4|zip|png)$/.test(n)))) await wait(80); await wait(200); if (!f) throw Error(kind + ' was never saved'); await until('fireblood.idle()', 30000); return [out + '/' + f, ((Date.now() - t) / 1000).toFixed(1) + ' s, ' + Math.round(statSync(out + '/' + f).size / 1024) + ' KB'] }
+    await js(P + `$('play').click();$('length').value=1;$('length').dispatchEvent(new Event('change'))`); await idle(); await go(.9)
+    const probe = f => JSON.parse(run('ffprobe', '-v', 'error', '-count_frames', '-show_entries', 'stream=codec_name,width,height,nb_read_frames,r_frame_rate:stream_tags=alpha_mode:format=duration', '-of', 'json', f))
+    const alpha = f => { const r = execFileSync('ffmpeg', ['-v', 'error', '-c:v', 'libvpx-vp9', '-i', f, '-vf', 'select=eq(n\\,20),extractplanes=a', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-']); return [r.reduce((a, b) => Math.min(a, b), 255), r.reduce((a, b) => Math.max(a, b), 0)] }
+    let [f, note] = await far('webm'), p = probe(f); const range = alpha(f); ok('see-through video', p.streams[0].codec_name === 'vp9' && p.streams[0].nb_read_frames === '30' && Math.abs(p.format.duration - 1) < .05 && range[0] === 0 && range[1] > 252, note + ', clear to solid ' + range)
+    ;[f, note] = await far('mp4', { back: 'Studio', rate: 60 }); p = probe(f); ok('video with background, 60 a second', p.streams[0].codec_name === 'h264' && p.streams[0].nb_read_frames === '60' && p.streams[0].width === 1280 && Math.abs(p.format.duration - 1) < .05, note); run('ffmpeg', '-v', 'error', '-y', '-ss', '0.8', '-i', f, '-frames:v', '1', out + '/_mp4.png')
+    ;[f, note] = await far('zip'); const list = run('unzip', '-l', f); ok('zipped pictures', /30 files/.test(list) && /No errors/.test(run('unzip', '-t', f)), note)
+    ;[f, note] = await far('sheet', { big: 128 }); p = probe(f); ok('sprite sheet', p.streams[0].width === 1024 && p.streams[0].height === 1024, note)
+    ;[f, note] = await far('png', { fine: true, big: 1080 }); p = probe(f); ok('one fine picture, full size', p.streams[0].width === 1920, note)
+    await js(`document.querySelector('[data-name=bonfire]').click()`); await wait(100); await js(P + `$('length').value=1;$('length').dispatchEvent(new Event('change'))`); await idle();[f, note] = await far('zip'); execFileSync('unzip', ['-qo', f, '-d', out + '/loop']); const raw = n => execFileSync('ffmpeg', ['-v', 'error', '-i', `${out}/loop/fireblood-bonfire-${String(n).padStart(4, '0')}.png`, '-vf', 'scale=160:90', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-']), gap = (a, b) => diff([...raw(a)], [...raw(b)]), seam = gap(30, 1), usual = Math.max(gap(1, 2), gap(10, 11), gap(20, 21)); ok('a saved fire loops without a jump', seam < usual * 1.6, `seam ${seam.toFixed(2)}, usual step ${usual.toFixed(2)}`)
+    await js(P + `$('save').click();document.querySelector('[value=zip]').click();$('go').click();await new Promise(r=>setTimeout(r,700));$('stop').click()`); await until('fireblood.idle()', 20000); ok('cancel works and the studio comes back', await js(`return document.getElementById('wait').hidden&&document.getElementById('view').width===1280`))
+  }
+  ok('no errors on the page', !errors.length, errors.join(' | ')); ok('nothing outside the site was loaded', await js(`return performance.getEntriesByType('resource').every(r=>r.name.startsWith(location.origin)||r.name.startsWith('blob:'))`))
+}, { saved: out })
+console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0)

@@ -1,0 +1,60 @@
+namespace fire
+
+fn leak(g: Fire) -> f32 {
+    let b = g.b
+    let worst: f32 = 0.0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        worst = std.f32.max(worst, std.f32.abs(g.u[o + 1] - g.u[o] + g.v[o + b.sy] - g.v[o] + g.w[o + b.sz] - g.w[o]))
+    } } }
+    worst
+}
+
+test "pressure stops gas from piling up" {
+    let g = create(32, 32, 32)
+    let b = g.b
+    for i in 0..b.len { g.v[i] = 0.0 }
+    for k in 12..20u64 { for j in 12..20u64 { for i in 12..20u64 { g.v[i + j * b.sy + k * b.sz] = 10.0 } } }
+    let before = leak(g)
+    settle(mut g, 8)
+    let after = leak(g)
+    assert before > 9.0 && after < before * 0.02
+}
+
+test "a fireball rises and stays level" {
+    let g = create(32, 32, 32)
+    let b = g.b
+    for k in 14..20u64 { for j in 4..10u64 { for i in 14..20u64 {
+        let o = i + j * b.sy + k * b.sz
+        g.f[o] = 1.0
+        g.t[o] = 1.0
+    } } }
+    let set: [f32; 13] = [6.0, 2.0, 0.6, 60.0, 0.0, 0.1, 1.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for _ in 0..20 { step(mut g, 0.033, set) }
+    let sum: f32 = 0.0
+    let high: f32 = 0.0
+    let side: f32 = 0.0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let s = g.s[i + j * b.sy + k * b.sz]
+        sum += s
+        high += s * j.to_f32()
+        side += s * i.to_f32()
+    } } }
+    assert high / sum > 9.0 && std.f32.abs(side / sum - 16.5) < 0.7
+}
+
+test "wind carries smoke and a steady feed keeps giving" {
+    let g = create(32, 32, 32)
+    let b = g.b
+    for k in 14..20u64 { for j in 3..6u64 { for i in 14..20u64 { g.feed[i + j * b.sy + k * b.sz] = 1.0 } } }
+    let set: [f32; 13] = [6.0, 0.0, 0.6, 30.0, 0.0, 1.5, 1.2, 12.0, 0.0, 0.0, 0.6, 0.0, 1.0]
+    for _ in 0..30 { step(mut g, 0.033, set) }
+    let sum: f32 = 0.0
+    let side: f32 = 0.0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let s = g.s[i + j * b.sy + k * b.sz]
+        sum += s
+        side += s * i.to_f32()
+    } } }
+    assert sum > 150.0 && side / sum > 17.5
+}

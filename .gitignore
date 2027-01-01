@@ -1,0 +1,7 @@
+.b2-*
+.blood/
+.DS_Store
+/out/
+/dist/
+/out1/
+/out2/

@@ -1,0 +1,408 @@
+namespace fire
+
+/// A box of cells. Every list has one spare cell on each side, so cell 1 is the first real one.
+struct Box {
+    nx: u64
+    ny: u64
+    nz: u64
+    /// Steps to the next row and the next layer.
+    sy: u64
+    sz: u64
+    len: u64
+}
+
+/// One size of the pressure problem; each level has half the cells of the one before.
+struct Level {
+    b: Box
+    p: Vec<f32>
+    d: Vec<f32>
+    /// What is still wrong in each cell.
+    r: Vec<f32>
+}
+
+struct Fire {
+    b: Box
+    /// Speed of the gas through the low side of each cell, in cells a second.
+    u: Vec<f32>
+    v: Vec<f32>
+    w: Vec<f32>
+    u2: Vec<f32>
+    v2: Vec<f32>
+    w2: Vec<f32>
+    /// Heat, fuel and smoke.
+    t: Vec<f32>
+    f: Vec<f32>
+    s: Vec<f32>
+    t2: Vec<f32>
+    f2: Vec<f32>
+    s2: Vec<f32>
+    /// Speed and spin in the middle of each cell.
+    cx: Vec<f32>
+    cy: Vec<f32>
+    cz: Vec<f32>
+    ox: Vec<f32>
+    oy: Vec<f32>
+    oz: Vec<f32>
+    om: Vec<f32>
+    /// Where a steady fire is fed, from 0 to 1.
+    feed: Vec<f32>
+    levels: Vec<Level>
+}
+
+fn room(nx: u64, ny: u64, nz: u64) -> Box {
+    let sy = nx + 2
+    let sz = sy * (ny + 2)
+    Box { nx: nx, ny: ny, nz: nz, sy: sy, sz: sz, len: sz * (nz + 2) }
+}
+
+fn zeros(n: u64) -> Vec<f32> { Vec.filled(n, 0.0f32) }
+
+fn create(nx: u64, ny: u64, nz: u64) -> Fire {
+    let b = room(nx, ny, nz)
+    let n = b.len
+    let levels: Vec<Level> = []
+    let x = nx
+    let y = ny
+    let z = nz
+    loop {
+        let r = room(x, y, z)
+        let m = r.len
+        levels.push(Level { b: r, p: zeros(m), d: zeros(m), r: zeros(m) })
+        // Rows are worked four cells at a time, so half a row must still divide by four.
+        if x % 8 != 0 || y % 2 != 0 || z % 2 != 0 || x <= 8 || y <= 8 || z <= 8 { break }
+        x /= 2
+        y /= 2
+        z /= 2
+    }
+    Fire { b: b, u: zeros(n), v: zeros(n), w: zeros(n), u2: zeros(n), v2: zeros(n), w2: zeros(n), t: zeros(n), f: zeros(n), s: zeros(n), t2: zeros(n), f2: zeros(n), s2: zeros(n), cx: zeros(n), cy: zeros(n), cz: zeros(n), ox: zeros(n), oy: zeros(n), oz: zeros(n), om: zeros(n), feed: zeros(n), levels: levels }
+}
+
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+
+/// Where a point falls between cells: the low corner, and how far along it is each way.
+fn place(b: Box, x: f32, y: f32, z: f32) -> (u64, f32, f32, f32) {
+    let i = x.to_u32()
+    let j = y.to_u32()
+    let k = z.to_u32()
+    (i.to_u64() + j.to_u64() * b.sy + k.to_u64() * b.sz, x - i.to_f32(), y - j.to_f32(), z - k.to_f32())
+}
+
+/// The value between eight cells.
+fn mix(b: Box, a: Vec<f32>, q: (u64, f32, f32, f32)) -> f32 {
+    let o = q.0
+    let x = q.1
+    let y = q.2
+    let z = q.3
+    let c00 = a[o] + (a[o + 1] - a[o]) * x
+    let c10 = a[o + b.sy] + (a[o + b.sy + 1] - a[o + b.sy]) * x
+    let n = o + b.sz
+    let c01 = a[n] + (a[n + 1] - a[n]) * x
+    let c11 = a[n + b.sy] + (a[n + b.sy + 1] - a[n + b.sy]) * x
+    let c0 = c00 + (c10 - c00) * y
+    let c1 = c01 + (c11 - c01) * y
+    c0 + (c1 - c0) * z
+}
+
+/// Copies the outermost real values into the spare cells, so lookups near the walls stay sensible.
+fn edges(b: Box, mut a: Vec<f32>) {
+    for k in 0..b.nz + 2 { for j in 0..b.ny + 2 {
+        let o = k * b.sz + j * b.sy
+        a[o] = a[o + 1]
+        a[o + b.nx + 1] = a[o + b.nx]
+    } }
+    for k in 0..b.nz + 2 { for i in 0..b.nx + 2 {
+        let o = k * b.sz + i
+        a[o] = a[o + b.sy]
+        a[o + (b.ny + 1) * b.sy] = a[o + b.ny * b.sy]
+    } }
+    for i in 0..b.sz {
+        a[i] = a[i + b.sz]
+        a[i + (b.nz + 1) * b.sz] = a[i + b.nz * b.sz]
+    }
+}
+
+/// Carries the gas's own speed along with it.
+fn carry_speed(mut g: Fire, dt: f32) {
+    let b = g.b
+    let hx = b.nx.to_f32() + 0.999
+    let hy = b.ny.to_f32() + 0.999
+    let hz = b.nz.to_f32() + 0.999
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        let x = i.to_f32()
+        let y = j.to_f32()
+        let z = k.to_f32()
+        let vu = (g.v[o] + g.v[o - 1] + g.v[o + b.sy] + g.v[o + b.sy - 1]) * 0.25
+        let wu = (g.w[o] + g.w[o - 1] + g.w[o + b.sz] + g.w[o + b.sz - 1]) * 0.25
+        g.u2[o] = mix(b, g.u, place(b, clamp(x - g.u[o] * dt, 0.0, hx), clamp(y - vu * dt, 1.0, hy), clamp(z - wu * dt, 0.0, hz)))
+        let uv = (g.u[o] + g.u[o + 1] + g.u[o - b.sy] + g.u[o - b.sy + 1]) * 0.25
+        let wv = (g.w[o] + g.w[o - b.sy] + g.w[o + b.sz] + g.w[o + b.sz - b.sy]) * 0.25
+        g.v2[o] = mix(b, g.v, place(b, clamp(x - uv * dt, 0.0, hx), clamp(y - g.v[o] * dt, 1.0, hy), clamp(z - wv * dt, 0.0, hz)))
+        let uw = (g.u[o] + g.u[o + 1] + g.u[o - b.sz] + g.u[o - b.sz + 1]) * 0.25
+        let vw = (g.v[o] + g.v[o + b.sy] + g.v[o - b.sz] + g.v[o - b.sz + b.sy]) * 0.25
+        g.w2[o] = mix(b, g.w, place(b, clamp(x - uw * dt, 0.0, hx), clamp(y - vw * dt, 1.0, hy), clamp(z - g.w[o] * dt, 0.0, hz)))
+    } } }
+    std.mem.swap(mut g.u, mut g.u2)
+    std.mem.swap(mut g.v, mut g.v2)
+    std.mem.swap(mut g.w, mut g.w2)
+}
+
+/// Carries heat, fuel and smoke, and burns fuel. Leaves how fast each cell swells in the pressure problem.
+/// `soot` is how much smoke burning leaves; `heat`, `fuel` and `smoke` are what the steady feed gives.
+fn carry_fire(mut g: Fire, dt: f32, burn: f32, swell: f32, cool: f32, soot: f32, heat: f32, fuel: f32, smoke: f32) {
+    let b = g.b
+    let hx = b.nx.to_f32() + 0.999
+    let hy = b.ny.to_f32() + 0.999
+    let hz = b.nz.to_f32() + 0.999
+    let eat = 1.0 - std.f32.exp(0.0 - burn * dt)
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        let q = place(b, clamp(i.to_f32() - g.cx[o] * dt, 0.0, hx), clamp(j.to_f32() - g.cy[o] * dt, 1.0, hy), clamp(k.to_f32() - g.cz[o] * dt, 0.0, hz))
+        let t = mix(b, g.t, q)
+        let f = mix(b, g.f, q)
+        let s = mix(b, g.s, q)
+        let on = g.feed[o]
+        if on > 0.0 {
+            t = std.f32.max(t, heat * on)
+            f = std.f32.max(f, fuel * on)
+            s = std.f32.max(s, smoke * on)
+        }
+        let used = if t > 0.1 { f * eat } else { 0.0 }
+        t += used * 1.5
+        // Hot gas loses heat much faster than warm gas.
+        t = t / (1.0 + cool * dt * (0.25 + t * t))
+        g.t2[o] = t
+        g.f2[o] = f - used
+        g.s2[o] = std.f32.min(s + used * soot, 1.5)
+        g.levels[0].d[o] = 0.0 - used * swell / dt
+    } } }
+    std.mem.swap(mut g.t, mut g.t2)
+    std.mem.swap(mut g.f, mut g.f2)
+    std.mem.swap(mut g.s, mut g.s2)
+}
+
+/// Speed in the middle of each cell, and how hard the gas spins there.
+fn centres(mut g: Fire) {
+    let b = g.b
+    let half = std.simd.f32x4.splat(0.5)
+    for k in 1..=b.nz { for j in 1..=b.ny {
+        let o = 1 + j * b.sy + k * b.sz
+        let end = o + b.nx
+        while o < end {
+            ((std.simd.f32x4.load_slice(g.u, o) + std.simd.f32x4.load_slice(g.u, o + 1)) * half).store_slice(mut g.cx, o)
+            ((std.simd.f32x4.load_slice(g.v, o) + std.simd.f32x4.load_slice(g.v, o + b.sy)) * half).store_slice(mut g.cy, o)
+            ((std.simd.f32x4.load_slice(g.w, o) + std.simd.f32x4.load_slice(g.w, o + b.sz)) * half).store_slice(mut g.cz, o)
+            o += 4
+        }
+    } }
+    edges(b, mut g.cx)
+    edges(b, mut g.cy)
+    edges(b, mut g.cz)
+    for k in 1..=b.nz { for j in 1..=b.ny {
+        let o = 1 + j * b.sy + k * b.sz
+        let end = o + b.nx
+        while o < end {
+            let x = (std.simd.f32x4.load_slice(g.cz, o + b.sy) - std.simd.f32x4.load_slice(g.cz, o - b.sy) - std.simd.f32x4.load_slice(g.cy, o + b.sz) + std.simd.f32x4.load_slice(g.cy, o - b.sz)) * half
+            let y = (std.simd.f32x4.load_slice(g.cx, o + b.sz) - std.simd.f32x4.load_slice(g.cx, o - b.sz) - std.simd.f32x4.load_slice(g.cz, o + 1) + std.simd.f32x4.load_slice(g.cz, o - 1)) * half
+            let z = (std.simd.f32x4.load_slice(g.cy, o + 1) - std.simd.f32x4.load_slice(g.cy, o - 1) - std.simd.f32x4.load_slice(g.cx, o + b.sy) + std.simd.f32x4.load_slice(g.cx, o - b.sy)) * half
+            x.store_slice(mut g.ox, o)
+            y.store_slice(mut g.oy, o)
+            z.store_slice(mut g.oz, o)
+            (x * x + y * y + z * z).sqrt().store_slice(mut g.om, o)
+            o += 4
+        }
+    } }
+}
+
+/// Hot gas rises, heavy smoke sinks a little, and small whirls are kept alive.
+/// Wind pulls all the gas along, and a jet drives the gas where the fire is fed.
+fn push(mut g: Fire, dt: f32, lift: f32, curl: f32, drag: f32, wind: f32, jx: f32, jy: f32) {
+    let b = g.b
+    let keep = std.f32.exp(0.0 - drag * dt)
+    let blow = wind * (1.0 - keep)
+    let jet = jx != 0.0 || jy != 0.0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        let gx = g.om[o + 1] - g.om[o - 1]
+        let gy = g.om[o + b.sy] - g.om[o - b.sy]
+        let gz = g.om[o + b.sz] - g.om[o - b.sz]
+        let m = curl * dt / (std.f32.sqrt(gx * gx + gy * gy + gz * gz) + 0.001)
+        // The force belongs to the cell's middle; it is shared between the two sides.
+        let fx = (gy * g.oz[o] - gz * g.oy[o]) * m * 0.5
+        let fy = (gz * g.ox[o] - gx * g.oz[o]) * m * 0.5 + (g.t[o] * lift - g.s[o] * lift * 0.06) * dt * 0.5
+        let fz = (gx * g.oy[o] - gy * g.ox[o]) * m * 0.5
+        g.u[o] = g.u[o] * keep + blow + fx
+        g.u[o + 1] += fx
+        g.v[o] = g.v[o] * keep + fy
+        g.v[o + b.sy] += fy
+        g.w[o] = g.w[o] * keep + fz
+        g.w[o + b.sz] += fz
+        if jet && g.feed[o] > 0.3 {
+            g.u[o] = jx
+            g.v[o] = jy
+        }
+    } } }
+    // Nothing goes through the ground.
+    for k in 0..b.nz + 2 { for i in 0..b.nx + 2 { g.v[i + b.sy + k * b.sz] = 0.0 } }
+}
+
+/// The ground holds pressure; the other walls are open air.
+fn floor(b: Box, mut p: Vec<f32>) {
+    for k in 1..=b.nz { for i in 1..=b.nx { p[i + k * b.sz] = p[i + b.sy + k * b.sz] } }
+}
+
+fn sweep(mut l: Level, times: u64) {
+    let b = l.b
+    let six = std.simd.f32x4.splat(1.0 / 6.0)
+    for _ in 0..times {
+        floor(b, mut l.p)
+        for k in 1..=b.nz { for j in 1..=b.ny {
+            let o = 1 + j * b.sy + k * b.sz
+            let end = o + b.nx
+            while o < end {
+                let s = std.simd.f32x4.load_slice(l.p, o - 1) + std.simd.f32x4.load_slice(l.p, o + 1) + std.simd.f32x4.load_slice(l.p, o - b.sy) + std.simd.f32x4.load_slice(l.p, o + b.sy) + std.simd.f32x4.load_slice(l.p, o - b.sz) + std.simd.f32x4.load_slice(l.p, o + b.sz)
+                ((s - std.simd.f32x4.load_slice(l.d, o)) * six).store_slice(mut l.p, o)
+                o += 4
+            }
+        } }
+    }
+    floor(b, mut l.p)
+}
+
+/// Works out what is still wrong in every cell.
+fn miss(mut l: Level) {
+    let b = l.b
+    let six = std.simd.f32x4.splat(6.0)
+    for k in 1..=b.nz { for j in 1..=b.ny {
+        let o = 1 + j * b.sy + k * b.sz
+        let end = o + b.nx
+        while o < end {
+            let s = std.simd.f32x4.load_slice(l.p, o - 1) + std.simd.f32x4.load_slice(l.p, o + 1) + std.simd.f32x4.load_slice(l.p, o - b.sy) + std.simd.f32x4.load_slice(l.p, o + b.sy) + std.simd.f32x4.load_slice(l.p, o - b.sz) + std.simd.f32x4.load_slice(l.p, o + b.sz)
+            (std.simd.f32x4.load_slice(l.d, o) - (s - std.simd.f32x4.load_slice(l.p, o) * six)).store_slice(mut l.r, o)
+            o += 4
+        }
+    } }
+}
+
+/// Solves the pressure: rough errors on this level, smooth ones on the smaller levels.
+fn cycle(mut ls: Vec<Level>, n: u64) {
+    if n + 1 == ls.len() { sweep(mut ls[n], 16); return }
+    sweep(mut ls[n], 2)
+    let c = ls[n + 1].b
+    let b = ls[n].b
+    miss(mut ls[n])
+    for k in 1..=c.nz { for j in 1..=c.ny {
+        let o = 1 + (j * 2 - 1) * b.sy + (k * 2 - 1) * b.sz
+        let t = 1 + j * c.sy + k * c.sz
+        for i in 0..c.nx {
+            let a = o + i * 2
+            let q = a + b.sz
+            ls[n + 1].d[t + i] = (ls[n].r[a] + ls[n].r[a + 1] + ls[n].r[a + b.sy] + ls[n].r[a + b.sy + 1] + ls[n].r[q] + ls[n].r[q + 1] + ls[n].r[q + b.sy] + ls[n].r[q + b.sy + 1]) * 0.5
+            ls[n + 1].p[t + i] = 0.0
+        }
+    } }
+    cycle(mut ls, n + 1)
+    for k in 1..=b.nz { for j in 1..=b.ny {
+        let o = 1 + j * b.sy + k * b.sz
+        let t = 1 + (j + 1) / 2 * c.sy + (k + 1) / 2 * c.sz
+        for i in 0..c.nx {
+            let v = ls[n + 1].p[t + i]
+            ls[n].p[o + i * 2] += v
+            ls[n].p[o + i * 2 + 1] += v
+        }
+    } }
+    sweep(mut ls[n], 2)
+}
+
+/// Makes the gas flow around itself: whatever enters a cell must leave it, except where it swells.
+fn settle(mut g: Fire, rounds: u64) {
+    let b = g.b
+    for k in 1..=b.nz { for j in 1..=b.ny {
+        let o = 1 + j * b.sy + k * b.sz
+        let end = o + b.nx
+        while o < end {
+            (std.simd.f32x4.load_slice(g.levels[0].d, o) + std.simd.f32x4.load_slice(g.u, o + 1) - std.simd.f32x4.load_slice(g.u, o) + std.simd.f32x4.load_slice(g.v, o + b.sy) - std.simd.f32x4.load_slice(g.v, o) + std.simd.f32x4.load_slice(g.w, o + b.sz) - std.simd.f32x4.load_slice(g.w, o)).store_slice(mut g.levels[0].d, o)
+            o += 4
+        }
+    } }
+    for _ in 0..rounds { cycle(mut g.levels, 0) }
+    for k in 1..=b.nz + 1 { for j in 1..=b.ny + 1 { for i in 1..=b.nx + 1 {
+        let o = i + j * b.sy + k * b.sz
+        let p = g.levels[0].p[o]
+        g.u[o] -= p - g.levels[0].p[o - 1]
+        if j > 1 { g.v[o] -= p - g.levels[0].p[o - b.sy] }
+        g.w[o] -= p - g.levels[0].p[o - b.sz]
+    } } }
+}
+
+/// `set`: 0 burn speed, 1 swelling, 2 cooling, 3 lift, 4 curl, 5 drag, 6 soot, 7 wind, 8 and 9 jet, 10 to 12 feed heat, fuel and smoke.
+fn step(mut g: Fire, dt: f32, set: [f32]) {
+    carry_fire(mut g, dt, set[0], set[1], set[2], set[6], set[10], set[11], set[12])
+    carry_speed(mut g, dt)
+    centres(mut g)
+    push(mut g, dt, set[3], set[4], set[5], set[7], set[8], set[9])
+    settle(mut g, 2)
+    centres(mut g)
+}
+
+// ---- what the page calls
+
+@export("fire_open") pub fn fire_open(nx: u32, ny: u32, nz: u32) -> u64 { std.hot.box_new(create(nx.to_u64(), ny.to_u64(), nz.to_u64())) }
+
+/// Starts again with nothing but wind.
+@export("fire_clear") pub fn fire_clear(h: u64, wind: f32) {
+    let g = std.hot.box_take<Fire>(h)
+    let b = g.b
+    g = create(b.nx, b.ny, b.nz)
+    for i in 0..b.len {
+        g.u[i] = wind
+        g.cx[i] = wind
+    }
+    std.hot.box_put(h, move g)
+}
+
+/// Adds fuel that is already alight.
+@export("fire_light") pub fn fire_light(h: u64, fuel: [f32]) {
+    let g = std.hot.box_take<Fire>(h)
+    let b = g.b
+    let n: u64 = 0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        g.f[o] = std.f32.max(g.f[o], fuel[n])
+        g.t[o] = std.f32.max(g.t[o], fuel[n])
+        n += 1
+    } } }
+    std.hot.box_put(h, move g)
+}
+
+/// Says where a steady fire is fed.
+@export("fire_feed") pub fn fire_feed(h: u64, feed: [f32]) {
+    let g = std.hot.box_take<Fire>(h)
+    let b = g.b
+    let n: u64 = 0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        g.feed[i + j * b.sy + k * b.sz] = feed[n]
+        n += 1
+    } } }
+    std.hot.box_put(h, move g)
+}
+
+/// Moves time on, with the numbers `step` explains. Writes speed and spin for every cell, and returns how much heat there is.
+@export("fire_step") pub fn fire_step(h: u64, dt: f32, set: [f32], mut out: [f32]) -> f32 {
+    let g = std.hot.box_take<Fire>(h)
+    step(mut g, dt, set)
+    let b = g.b
+    let n: u64 = 0
+    let heat: f32 = 0.0
+    for k in 1..=b.nz { for j in 1..=b.ny { for i in 1..=b.nx {
+        let o = i + j * b.sy + k * b.sz
+        heat += g.t[o]
+        out[n] = g.cx[o]
+        out[n + 1] = g.cy[o]
+        out[n + 2] = g.cz[o]
+        out[n + 3] = g.om[o]
+        n += 4
+    } } }
+    std.hot.box_put(h, move g)
+    heat
+}
